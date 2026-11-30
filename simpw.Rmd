@@ -298,9 +298,6 @@ run_fgsea <- function(data,  gsets, seed=1) {
 
 run_fora <- function(data,  gsets) {
   de <- data[[3]]
-  # select genes for ORA
-#  up <- unique(rownames(head(subset(de, logFC>0 & adj.P.Val<0.05),1000)))
-#  dn <- unique(rownames(head(subset(de, logFC<0 & adj.P.Val<0.05),1000)))
   up <- unique(rownames(head(subset(de, logFC>0 ),1000)))
   dn <- unique(rownames(head(subset(de, logFC<0 ),1000)))
   bg <- unique(rownames(de))
