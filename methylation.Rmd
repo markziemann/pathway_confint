@@ -1,0 +1,188 @@
+---
+title: "Analysis of GSE158422 lung cancer methylation"
+author: "Mark Ziemann"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    fig_width: 7
+    fig_height: 7
+theme: cosmo
+---
+
+Source: https://github.com/markziemann/pathway_confint
+
+## Libs
+
+```{r,libs}
+
+suppressPackageStartupMessages({
+  library("GSVA")
+  library("edgeR")
+  library("kableExtra")
+  library("gplots")
+  library("fgsea")
+  library("beeswarm")
+  library("topconfects")
+  library("fgsea")
+  library("eulerr")
+  library("parallel")
+  library("BiocParallel")
+  library("mitch")
+
+  library("IlluminaHumanMethylation450kmanifest")
+  library("IlluminaHumanMethylationEPICanno.ilm10b4.hg19")
+  library("HGNChelper")
+
+})
+
+register(MulticoreParam(workers = 1, progressbar = FALSE))
+
+```
+
+## Load methylation data
+
+```{r,loaddat}
+
+#design <- readRDS("GSE158422_design.rds")
+mx <- readRDS("GSE158422_mx.rds")
+ss <- read.table("meth_samplesheet.tsv")
+
+```
+
+## Samplesheet set up
+
+```{r,samplesheet}
+
+colnames(ss) <- c("GEOaccession","label")
+rownames(ss) <- ss[,"label"]
+colnames(mx) <- ss$label
+ss$tumor <- as.factor(as.numeric(grepl("tum",ss$label)))
+ss$pat <- sapply(strsplit(ss$label,"_"),"[[",1)
+head(ss)
+
+```
+
+## Get reactome gene sets
+
+```{r,reactome}
+
+gmt_import <- function(gmtfile) {
+    genesetLines <- strsplit(readLines(gmtfile), "\t")
+    genesets <- lapply(genesetLines, utils::tail, -2)
+    names(genesets) <- unlist(lapply(genesetLines, head, 1))
+    attributes(genesets)$originfile <- gmtfile
+    genesets <- genesets[lapply(genesets,length)>0]
+    if( any(duplicated(names(genesets))) ) {
+        warning("Duplicated gene sets names detected")
+    }
+    genesets
+}
+
+gs <- gmt_import("ReactomePathways_2026-10-23.gmt")
+
+```
+
+## Get probe-gene annotations
+
+Turn the gene-probe annotation into a list, for downstream pathway analysis.
+
+```{r,getanno}
+
+anno <- getAnnotation(IlluminaHumanMethylationEPICanno.ilm10b4.hg19)
+myann <- data.frame(anno[,c("UCSC_RefGene_Name","Regulatory_Feature_Group","Islands_Name","Relation_to_Island")])
+head(myann)
+
+gp <- myann[,"UCSC_RefGene_Name",drop=FALSE]
+gp2 <- strsplit(gp$UCSC_RefGene_Name,";")
+names(gp2) <- rownames(gp)
+gp2 <- lapply(gp2,unique)
+gt <- stack(gp2)
+colnames(gt) <- c("gene","probe")
+gt$probe <- as.character(gt$probe)
+dim(gt)
+str(gt)
+
+new.hgnc.table <- getCurrentHumanMap()
+#new.hgnc.table <- readRDS("new.hgnc.table.rds")
+fix <- checkGeneSymbols(gt$gene,map=new.hgnc.table)
+fix2 <- fix[which(fix$x != fix$Suggested.Symbol),]
+length(unique(fix2$x))
+gt$gene <- fix$Suggested.Symbol
+
+probesets <- mclapply(unique(gt$gene), function(g) { unique(subset(gt,gene==g)$probe) } , mc.cores=16 )
+names(probesets) <- unique(gt$gene)
+head(probesets)
+
+```
+
+## GSVA1 workflow
+
+This will summarise the probe methylation scores for each gene, which can be used in Limma.
+
+```{r,gsva1}
+
+param <- gsvaParam( expr = mx, geneSets = probesets, kcdf = "Gaussian", minSize = 3, maxSize = 5000)
+
+scores <- gsva(param,  BPPARAM = MulticoreParam(workers = 16) )
+#scores <- gsva(param)
+
+design <- model.matrix(~ pat + tumor, data = ss)
+fit <- limma::lmFit(scores, design)
+fit <- limma::eBayes(fit)
+results <- limma::topTable( fit, coef = "tumor1", number = Inf, adjust.method = "fdr")
+confects <- limma_confects(fit, coef="tumor1", fdr=0.05)
+m0 <- merge(results,confects$table,by.x=0,by.y="name")
+m0 <- m0[order(-abs(m0$confect)),]
+head(m0)
+nrow(subset(m0,adj.P.Val<=0.05 & logFC>0))
+nrow(subset(m0,adj.P.Val<=0.05 & logFC<0))
+nrow(subset(m0,adj.P.Val>0.05 ))
+
+head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist > 0),10)
+head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist < 0),10)
+
+
+
+```
+
+## Mitch
+
+```{r,mitch1}
+
+rownames(m0) <- m0$Row.names
+mm <- mitch_import(x=m0,DEtype="limma")
+mres <- mitch_calc(mm,genesets=gs,minsetsize=5,cores=8,priority="effect")
+head(mres$enrichment_result,10)
+
+```
+
+## GSVA2 workflow
+
+```{r,gsva2}
+
+param2 <- gsvaParam( expr = scores, geneSets = gs, kcdf = "Gaussian", minSize = 5, maxSize = 5000)
+scores2 <- gsva(param2,  BPPARAM = MulticoreParam(workers = 16) )
+
+design <- model.matrix(~ pat + tumor, data = ss)
+fit <- limma::lmFit(scores2, design)
+fit <- limma::eBayes(fit)
+results2 <- limma::topTable( fit, coef = "tumor1", number = Inf, adjust.method = "fdr")
+confects2 <- limma_confects(fit, coef="tumor1", fdr=0.05)
+m2 <- merge(results2,confects2$table,by.x=0,by.y="name")
+m2 <- m2[order(-abs(m2$confect)),]
+
+head(subset(m2,logFC>0),10)
+head(subset(m2,logFC<0),10)
+
+```
+
+## Session
+
+```{r,session}
+
+save.image("methylation.Rmd")
+sessionInfo()
+
+```
