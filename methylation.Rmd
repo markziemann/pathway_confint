@@ -30,10 +30,12 @@ suppressPackageStartupMessages({
   library("parallel")
   library("BiocParallel")
   library("mitch")
+  library("tictoc")
 
   library("IlluminaHumanMethylation450kmanifest")
   library("IlluminaHumanMethylationEPICanno.ilm10b4.hg19")
   library("HGNChelper")
+  library("missMethyl")
 
 })
 
@@ -117,17 +119,87 @@ head(probesets)
 
 ```
 
+## GSAmeth workflow
+
+GSAmeth is an ORA method for infinium arrays.
+
+First need entrez.
+
+```{r,getentrez}
+
+gene_symbols <- unlist(unique(gs))
+
+library(org.Hs.eg.db)
+gs_entrez <- lapply(gs, function(x) {
+    ids <- gs2entrez$ENTREZID[ match(x, gs2entrez$SYMBOL) ]
+    unique(ids[!is.na(ids)])
+})
+names(gs_entrez) <- names(gs)
+
+```
+
+```{r,gsameth}
+
+tic()
+fit <- limma::lmFit(mx, design)
+fit <- limma::eBayes(fit)
+dm <- limma::topTable( fit, coef = "tumor1", number = Inf, adjust.method = "fdr")
+toc()
+
+dm_up <- rownames(subset(dm,adj.P.Val<=0.05 & logFC>0))
+dm_dn <- rownames(subset(dm,adj.P.Val<=0.05 & logFC<0))
+dm_bg <- rownames(dm)
+
+tic()
+ora_up <- gsameth( sig.cpg = dm_up, all.cpg = dm_bg, collection = gs_entrez, array.type = "EPIC", anno = anno)
+ora_up <- ora_up[order(ora_up$FDR),]
+
+ora_dn <- gsameth( sig.cpg = dm_dn, all.cpg = dm_bg, collection = gs_entrez, array.type = "EPIC", anno = anno)
+ora_dn <- ora_dn[order(ora_dn$FDR),]
+toc()
+
+nrow(subset(ora_up,FDR<0.05))
+head(ora_up,10)
+ora_up_sets <- rownames(subset(ora_up,FDR<0.05))
+
+nrow(subset(ora_dn,FDR<0.05))
+head(ora_dn,10)
+ora_dn_sets <- rownames(subset(ora_dn,FDR<0.05))
+
+```
+
+## mitch using limma data - LAM method
+
+```{r,mitch_lam1}
+
+tic()
+y <- mitch_import(dm,DEtype="limma",geneTable=gt)
+head(y)
+dim(y)
+lres <- mitch_calc(y, gs, priority="effect",cores=8, minsetsize=5)
+toc()
+
+head(subset(lres$enrichment_result,p.adjustANOVA < 0.05 & s.dist > 0),10)
+head(subset(lres$enrichment_result,p.adjustANOVA < 0.05 & s.dist < 0),10)
+nrow(subset(lres$enrichment_result,p.adjustANOVA < 0.05 & s.dist > 0))
+nrow(subset(lres$enrichment_result,p.adjustANOVA < 0.05 & s.dist < 0))
+lres_up <- subset(lres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist>0 )$set
+lres_dn <- subset(lres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist<0 )$set
+
+```
+
 ## GSVA1 workflow
 
 This will summarise the probe methylation scores for each gene, which can be used in Limma.
 
 ```{r,gsva1}
 
+tic()
 param <- gsvaParam( expr = mx, geneSets = probesets, kcdf = "Gaussian", minSize = 3, maxSize = 5000)
-
 scores <- gsva(param,  BPPARAM = MulticoreParam(workers = 16) )
-#scores <- gsva(param)
+toc()
 
+tic()
 design <- model.matrix(~ pat + tumor, data = ss)
 fit <- limma::lmFit(scores, design)
 fit <- limma::eBayes(fit)
@@ -135,15 +207,28 @@ results <- limma::topTable( fit, coef = "tumor1", number = Inf, adjust.method = 
 confects <- limma_confects(fit, coef="tumor1", fdr=0.05)
 m0 <- merge(results,confects$table,by.x=0,by.y="name")
 m0 <- m0[order(-abs(m0$confect)),]
+toc()
 head(m0)
 nrow(subset(m0,adj.P.Val<=0.05 & logFC>0))
 nrow(subset(m0,adj.P.Val<=0.05 & logFC<0))
 nrow(subset(m0,adj.P.Val>0.05 ))
 
-head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist > 0),10)
-head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist < 0),10)
+```
 
+## RNA-seq comparison
 
+```{r,rna_expression}
+
+rna <- readRDS("GSE158420_deseq.rds")
+rna_meth_merge <- merge(results,rna,by=0)
+rna_meth_merge[1:8,1:12]
+
+plot( rna_meth_merge$logFC, rna_meth_merge$log2FoldChange, xlab="Meth logFC",ylab="RNA LogFC")
+mylm <- lm(rna_meth_merge$log2FoldChange ~ rna_meth_merge$logFC)
+abline(mylm,col="red",lty=2,lwd=2)
+
+cor( rna_meth_merge$logFC, rna_meth_merge$log2FoldChange )
+cor( rna_meth_merge$logFC, rna_meth_merge$log2FoldChange , method="spearman")
 
 ```
 
@@ -151,10 +236,18 @@ head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist < 0),10)
 
 ```{r,mitch1}
 
+tic()
 rownames(m0) <- m0$Row.names
 mm <- mitch_import(x=m0,DEtype="limma")
 mres <- mitch_calc(mm,genesets=gs,minsetsize=5,cores=8,priority="effect")
-head(mres$enrichment_result,10)
+toc()
+
+head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist > 0),10)
+head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist < 0),10)
+nrow(subset(mres$enrichment_result, p.adjustANOVA<=0.05 & s.dist>0))
+nrow(subset(mres$enrichment_result, p.adjustANOVA<=0.05 & s.dist<0))
+gm_up <- subset(mres$enrichment_result, p.adjustANOVA<=0.05 & s.dist>0)$set
+gm_dn <- subset(mres$enrichment_result, p.adjustANOVA<=0.05 & s.dist<0)$set
 
 ```
 
@@ -162,9 +255,9 @@ head(mres$enrichment_result,10)
 
 ```{r,gsva2}
 
+tic()
 param2 <- gsvaParam( expr = scores, geneSets = gs, kcdf = "Gaussian", minSize = 5, maxSize = 5000)
 scores2 <- gsva(param2,  BPPARAM = MulticoreParam(workers = 16) )
-
 design <- model.matrix(~ pat + tumor, data = ss)
 fit <- limma::lmFit(scores2, design)
 fit <- limma::eBayes(fit)
@@ -172,9 +265,39 @@ results2 <- limma::topTable( fit, coef = "tumor1", number = Inf, adjust.method =
 confects2 <- limma_confects(fit, coef="tumor1", fdr=0.05)
 m2 <- merge(results2,confects2$table,by.x=0,by.y="name")
 m2 <- m2[order(-abs(m2$confect)),]
+toc()
 
 head(subset(m2,logFC>0),10)
 head(subset(m2,logFC<0),10)
+
+nrow(subset(m2,confect>0.2))
+nrow(subset(m2,confect < -0.2))
+
+g2_up <- subset(m2,confect>0.2)$Row.names
+g2_dn <- subset(m2,confect< -0.2)$Row.names
+
+
+```
+
+## Overlap analysis
+
+```{r,overlaps1}
+
+v1 <- list("LAM up"=lres_up, "GSA up"=ora_up_sets, "GM up"=gm_up, "G2 up"=g2_up)
+
+plot(euler(v1),quantities=TRUE)
+
+v2 <- list("LAM dn"=lres_dn, "GSA dn"=ora_dn_sets, "GM dn"=gm_dn, "G2 dn"=g2_dn)
+
+plot(euler(v2),quantities=TRUE)
+
+lres_updn <- c(paste(lres_up,"up"), paste(lres_dn,"dn") )
+ora_updn <- c(paste(ora_up_sets,"up"), paste(ora_dn_sets,"dn") )
+gm_updn <- c(paste(gm_up,"up"), paste(gm_dn,"dn") )
+g2_updn <- c(paste(g2_up,"up"), paste(g2_dn,"dn") )
+
+v3 <- list("LAM"=lres_updn, "GSA"=ora_updn, "GM"=gm_updn, "G2"=g2_updn)
+plot(euler(v3),quantities=TRUE)
 
 ```
 
@@ -182,7 +305,8 @@ head(subset(m2,logFC<0),10)
 
 ```{r,session}
 
-save.image("methylation.Rmd")
+save.image("methylation.Rdata")
+
 sessionInfo()
 
 ```
