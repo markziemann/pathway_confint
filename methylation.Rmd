@@ -129,7 +129,14 @@ First need entrez.
 
 gene_symbols <- unlist(unique(gs))
 
-library(org.Hs.eg.db)
+gs2entrez <- AnnotationDbi::select(
+    org.Hs.eg.db,
+    keys = gene_symbols,
+    columns = c("ENTREZID", "SYMBOL"),
+    keytype = "SYMBOL"
+)
+gs2entrez <- gs2entrez[!is.na(gs2entrez$ENTREZID), ]
+
 gs_entrez <- lapply(gs, function(x) {
     ids <- gs2entrez$ENTREZID[ match(x, gs2entrez$SYMBOL) ]
     unique(ids[!is.na(ids)])
@@ -139,6 +146,8 @@ names(gs_entrez) <- names(gs)
 ```
 
 ```{r,gsameth}
+
+design <- model.matrix(~ pat + tumor, data = ss)
 
 tic()
 fit <- limma::lmFit(mx, design)
@@ -229,6 +238,12 @@ abline(mylm,col="red",lty=2,lwd=2)
 
 cor( rna_meth_merge$logFC, rna_meth_merge$log2FoldChange )
 cor( rna_meth_merge$logFC, rna_meth_merge$log2FoldChange , method="spearman")
+
+y <- mitch_import(rna,DEtype="deseq2")
+head(y)
+dim(y)
+mrna_res <- mitch_calc(y, gs, priority="effect",cores=8, minsetsize=5)
+head(mrna_res$enrichment_result,10)
 
 ```
 
