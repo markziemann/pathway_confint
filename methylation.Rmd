@@ -31,6 +31,7 @@ suppressPackageStartupMessages({
   library("BiocParallel")
   library("mitch")
   library("tictoc")
+  library("vioplot")
 
   library("IlluminaHumanMethylation450kmanifest")
   library("IlluminaHumanMethylationEPICanno.ilm10b4.hg19")
@@ -119,6 +120,37 @@ head(probesets)
 
 ```
 
+## RNA-seq data
+
+The idea is to focus on genes with RNA expression and with detected probes.
+
+Genes 'EPRS1', 'IRF4', 'MPHOSPH6' have duplicate entries.
+
+```{r,readrna_expression}
+
+rna <- readRDS("GSE158420_deseq.rds")
+rna[1:6,1:9]
+rna2 <- rna
+rna2 <- rna2[-grep("EPRS1 //"  , rownames(rna)),]
+rna2 <- rna2[-grep("IRF4 //"  , rownames(rna2)),]
+rna2 <- rna2[-grep("MPHOSPH6 //"  , rownames(rna2)),]
+rna <- rna2
+
+rnagenes <- rownames(rna)
+rnagenes <- sapply(strsplit(rnagenes," "),"[[",1)
+rnafix <- checkGeneSymbols(rnagenes,map=new.hgnc.table)
+
+length(rnagenes)
+dim(rnafix)
+
+head(rnagenes)
+head(rnafix)
+which(rnafix$x != rnafix$Suggested.Symbol)
+
+rownames(rna) <- rnagenes
+
+```
+
 ## GSAmeth workflow
 
 GSAmeth is an ORA method for infinium arrays.
@@ -170,10 +202,47 @@ toc()
 nrow(subset(ora_up,FDR<0.05))
 head(ora_up,10)
 ora_up_sets <- rownames(subset(ora_up,FDR<0.05))
+length(ora_up_sets)
 
 nrow(subset(ora_dn,FDR<0.05))
 head(ora_dn,10)
 ora_dn_sets <- rownames(subset(ora_dn,FDR<0.05))
+length(ora_dn_sets)
+
+```
+
+Now remove silent genes.
+Remove probes not linked to genes.
+
+```{r,gsameth_ex_silent}
+
+head(gt)
+
+gt2 <- gt[which(gt$gene %in% rnagenes),]
+dm2 <- dm[which(rownames(dm) %in% gt2$probe),]
+dm2$adj.P.Val <- p.adjust(dm2$P.Value,method="fdr")
+
+dm_up <- rownames(subset(dm2,adj.P.Val<=0.05 & logFC>0))
+dm_dn <- rownames(subset(dm2,adj.P.Val<=0.05 & logFC<0))
+dm_bg <- rownames(dm2)
+
+tic()
+ora_up <- gsameth( sig.cpg = dm_up, all.cpg = dm_bg, collection = gs_entrez, array.type = "EPIC", anno = anno)
+ora_up <- ora_up[order(ora_up$FDR),]
+
+ora_dn <- gsameth( sig.cpg = dm_dn, all.cpg = dm_bg, collection = gs_entrez, array.type = "EPIC", anno = anno)
+ora_dn <- ora_dn[order(ora_dn$FDR),]
+toc()
+
+nrow(subset(ora_up,FDR<0.05))
+head(ora_up,10)
+ora_up_sets <- rownames(subset(ora_up,FDR<0.05))
+length(ora_up_sets)
+
+nrow(subset(ora_dn,FDR<0.05))
+head(ora_dn,10)
+ora_dn_sets <- rownames(subset(ora_dn,FDR<0.05))
+length(ora_dn_sets)
 
 ```
 
@@ -182,7 +251,7 @@ ora_dn_sets <- rownames(subset(ora_dn,FDR<0.05))
 ```{r,mitch_lam1}
 
 tic()
-y <- mitch_import(dm,DEtype="limma",geneTable=gt)
+y <- mitch_import(dm2,DEtype="limma",geneTable=gt)
 head(y)
 dim(y)
 lres <- mitch_calc(y, gs, priority="effect",cores=8, minsetsize=5)
@@ -257,8 +326,10 @@ names(mrna_res_scores) <- mrna_res$enrichment_result$set
 
 tic()
 rownames(m0) <- m0$Row.names
+
 mm <- mitch_import(x=m0,DEtype="limma")
-mres <- mitch_calc(mm,genesets=gs,minsetsize=5,cores=8,priority="effect")
+mm2 <- mm[which(rownames(mm) %in% gt2$gene),,drop=FALSE]
+mres <- mitch_calc(mm2,genesets=gs,minsetsize=5,cores=8,priority="effect")
 toc()
 
 head(subset(mres$enrichment_result,p.adjustANOVA <= 0.05 & s.dist > 0),10)
@@ -275,7 +346,9 @@ gm_dn <- subset(mres$enrichment_result, p.adjustANOVA<=0.05 & s.dist<0)$set
 ```{r,gsva2}
 
 tic()
-param2 <- gsvaParam( expr = scores, geneSets = gs, kcdf = "Gaussian", minSize = 5, maxSize = 5000)
+scoresf <- scores[which(rownames(scores) %in% gt2$gene),,drop=FALSE]
+
+param2 <- gsvaParam( expr = scoresf, geneSets = gs, kcdf = "Gaussian", minSize = 5, maxSize = 5000)
 scores2 <- gsva(param2,  BPPARAM = MulticoreParam(workers = 16) )
 design <- model.matrix(~ pat + tumor, data = ss)
 fit <- limma::lmFit(scores2, design)
@@ -294,7 +367,6 @@ nrow(subset(m2,confect < -0.2))
 
 g2_up <- subset(m2,confect>0.2)$Row.names
 g2_dn <- subset(m2,confect< -0.2)$Row.names
-
 
 ```
 
@@ -323,9 +395,10 @@ plot(euler(v3),quantities=TRUE)
 ## Does methylation level pathway analysis predict pathway differential expression?
 
 Which pathway technique best rpedicts pathway level RNA expression change?
+I think I need to remove silent genes first.
 
-| Method | Direction | RNA score (s.dist) |
-| --- | --- | --- |
+| Method   | Direction | RNA score (s.dist) |
+|  ---          | ---  |  ---    |
 | ORA GSAmeth   | up   | -0.079  |
 | ORA GSAmeth   | down | -0.046  |
 | FCS Mitch LAM | up   |  0.145  |
@@ -338,20 +411,30 @@ Which pathway technique best rpedicts pathway level RNA expression change?
 ```{r,pred_rna}
 
 # ORA up and dn
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% ora_up_sets)])
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% ora_dn_sets)])
+mrna_oraup <- mrna_res_scores[which(names(mrna_res_scores) %in% ora_up_sets)]
+mrna_oradn <- mrna_res_scores[which(names(mrna_res_scores) %in% ora_dn_sets)]
 
 # Mitch LAM
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% lres_up )])
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% lres_dn )])
+mrna_lamup <- mrna_res_scores[which(names(mrna_res_scores) %in% lres_up )]
+mrna_lamdn <- mrna_res_scores[which(names(mrna_res_scores) %in% lres_dn )]
 
 # GSVA-Mitch
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% gm_up )])
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% gm_dn )])
+mrna_gmup <- mrna_res_scores[which(names(mrna_res_scores) %in% gm_up )]
+mrna_gmdn <- mrna_res_scores[which(names(mrna_res_scores) %in% gm_dn )]
 
 # GSVA2
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% g2_up )])
-summary(mrna_res_scores[which(names(mrna_res_scores) %in% g2_dn )])
+mrna_g2up <- mrna_res_scores[which(names(mrna_res_scores) %in% g2_up )]
+mrna_g2dn <- mrna_res_scores[which(names(mrna_res_scores) %in% g2_dn )]
+
+reslist  <- list("all"=mrna_res_scores, "ORA up"=mrna_oraup, "ORA dn"=mrna_oradn,
+  "mitch up"=mrna_lamup, "mitch dn"=mrna_lamdn,
+  "GM up"=mrna_gmup, "GM dn"=mrna_gmdn,
+  "G2 up"=mrna_g2up, "G2 dn"=mrna_g2dn)
+
+lapply(reslist,summary)
+lapply(reslist,length)
+vioplot(reslist,las=2,ylim=c(-0.2,0.2))
+grid()
 
 ```
 
