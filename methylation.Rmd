@@ -245,6 +245,10 @@ dim(y)
 mrna_res <- mitch_calc(y, gs, priority="effect",cores=8, minsetsize=5)
 head(mrna_res$enrichment_result,10)
 
+# save scores for analysis
+mrna_res_scores <- mrna_res$enrichment_result$s.dist
+names(mrna_res_scores) <- mrna_res$enrichment_result$set
+
 ```
 
 ## Mitch
@@ -313,6 +317,41 @@ g2_updn <- c(paste(g2_up,"up"), paste(g2_dn,"dn") )
 
 v3 <- list("LAM"=lres_updn, "GSA"=ora_updn, "GM"=gm_updn, "G2"=g2_updn)
 plot(euler(v3),quantities=TRUE)
+
+```
+
+## Does methylation level pathway analysis predict pathway differential expression?
+
+Which pathway technique best rpedicts pathway level RNA expression change?
+
+| Method | Direction | RNA score (s.dist) |
+| --- | --- | --- |
+| ORA GSAmeth   | up   | -0.079  |
+| ORA GSAmeth   | down | -0.046  |
+| FCS Mitch LAM | up   |  0.145  |
+| FCS Mitch LAM | down | -0.0292 |
+| GSVA-Mitch    | up   |  0.117  |
+| GSVA-Mitch    | down | -0.0678 |
+| GSVA2         | up   | -0.0759 |
+| GSVA2         | down | -0.0703 |
+
+```{r,pred_rna}
+
+# ORA up and dn
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% ora_up_sets)])
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% ora_dn_sets)])
+
+# Mitch LAM
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% lres_up )])
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% lres_dn )])
+
+# GSVA-Mitch
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% gm_up )])
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% gm_dn )])
+
+# GSVA2
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% g2_up )])
+summary(mrna_res_scores[which(names(mrna_res_scores) %in% g2_dn )])
 
 ```
 
